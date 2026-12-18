@@ -1,0 +1,8 @@
+.DS_Store
+/.DS_Store
+.DS_Store/
+dist/
+.build/
+.legacy/
+RcloneMac/.build/
+

@@ -1,0 +1,439 @@
+import AppKit
+import SwiftUI
+
+@main
+struct Launch {
+    @MainActor
+    static func main() async {
+        if CommandLine.arguments.contains("--self-test") {
+            await SmokeTest.run()
+        } else {
+            FFConvertApp.main()
+        }
+    }
+}
+
+struct FFConvertApp: App {
+    @StateObject private var model = QueueModel()
+
+    var body: some Scene {
+        WindowGroup {
+            WorkspaceView(model: model)
+                .frame(minWidth: 860, minHeight: 640)
+                .onOpenURL { model.add([$0]) }
+        }
+        .defaultSize(width: 1120, height: 760)
+        .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Добавить исходники…") { model.chooseInputs() }
+                    .keyboardShortcut("o")
+                    .disabled(model.job != nil)
+            }
+        }
+    }
+}
+
+struct WorkspaceView: View {
+    @ObservedObject var model: QueueModel
+
+    private var busy: Bool { model.job != nil }
+    private let accent = Color(red: 0.24, green: 0.46, blue: 0.91)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            HSplitView {
+                queue
+                    .frame(minWidth: 495, idealWidth: 750, maxWidth: .infinity, maxHeight: .infinity)
+                inspector
+                    .frame(minWidth: 330, idealWidth: 350, maxWidth: 390, maxHeight: .infinity)
+            }
+            Divider()
+            footer
+        }
+        .tint(accent)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: model.settings) { model.invalidateEstimate() }
+        .onChange(of: model.formats) { model.invalidateEstimate() }
+        .sheet(isPresented: $model.showPaths) { pathsSheet }
+        .sheet(item: $model.proposedAction) { action in cleanupSheet(action) }
+        .alert("Проверьте настройки качества", isPresented: $model.confirmConversion) {
+            Button("Отмена", role: .cancel) {}
+            Button("Конвертировать") { model.convert() }
+        } message: {
+            Text(Batch.notices(for: model.settings, images: model.eligible).joined(separator: "\n"))
+        }
+        .alert("FFConvert", isPresented: Binding(
+            get: { model.announcedError != nil },
+            set: { if !$0 { model.announcedError = nil } }
+        )) {
+            Button("OK") { model.announcedError = nil }
+        } message: {
+            Text(model.announcedError ?? "")
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 13) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 25, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 46, height: 46)
+                .background(accent.gradient, in: RoundedRectangle(cornerRadius: 13))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("FFConvert").font(.title2.weight(.semibold))
+                Text("Пакетная конвертация изображений").font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { model.showPaths = true } label: { Label("Вставить пути", systemImage: "link") }
+                .disabled(busy)
+            Button { model.chooseInputs() } label: { Label("Добавить…", systemImage: "plus") }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy)
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+    }
+
+    private var queue: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Очередь").font(.headline)
+                Text("\(model.eligible.count) из \(model.images.count) · \(byteText(model.bytesIn))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button("Все форматы") { model.formats = [] }
+                    Divider()
+                    ForEach(SourceFormat.allCases, id: \.self) { format in
+                        Toggle(format.rawValue, isOn: Binding(
+                            get: { model.formats.contains(format) },
+                            set: { active in
+                                if active { model.formats.insert(format) } else { model.formats.remove(format) }
+                            }
+                        ))
+                    }
+                } label: { Label("Входные форматы", systemImage: "line.3.horizontal.decrease") }
+                .fixedSize()
+                .disabled(busy)
+                Button { model.removeSelected() } label: { Image(systemName: "minus.circle") }
+                    .help("Убрать выбранный файл из очереди")
+                    .disabled(busy || model.selection == nil)
+                Button { model.clear() } label: { Image(systemName: "xmark.circle") }
+                    .help("Очистить очередь")
+                    .disabled(busy || (model.images.isEmpty && model.importIssues.isEmpty))
+            }
+            .padding(14)
+            Divider()
+            if model.images.isEmpty && model.importIssues.isEmpty {
+                Spacer()
+                VStack(spacing: 10) {
+                    Image(systemName: "tray.and.arrow.down")
+                        .font(.system(size: 38, weight: .light))
+                        .foregroundStyle(accent)
+                    Text("Перетащите файлы или папки").font(.title3.weight(.semibold))
+                    Text("Поддерживаются файлы из разных папок, символические ссылки и псевдонимы Finder.")
+                        .frame(maxWidth: 305).multilineTextAlignment(.center)
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Выбрать исходники…") { model.chooseInputs() }
+                        .disabled(busy)
+                        .padding(.top, 4)
+                }
+                Spacer()
+            } else {
+                List(selection: $model.selection) {
+                    ForEach(model.eligible) { image in
+                        row(image).tag(image.id)
+                    }
+                    if !model.importIssues.isEmpty {
+                        Section("Проблемы импорта") {
+                            ForEach(model.importIssues) { issue in issueRow(issue) }
+                        }
+                    }
+                    if !model.cleanupIssues.isEmpty {
+                        Section("Проблемы с исходниками") {
+                            ForEach(model.cleanupIssues) { issue in issueRow(issue) }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+            if let image = model.selectedImage {
+                Divider()
+                details(image)
+            }
+        }
+        .background(model.isDropTarget ? accent.opacity(0.10) : Color(nsColor: .textBackgroundColor))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !busy else { return false }
+            let files = urls.filter(\.isFileURL)
+            model.add(files)
+            return !files.isEmpty
+        } isTargeted: { model.isDropTarget = $0 && !busy }
+    }
+
+    private func row(_ image: InputImage) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: image.references.contains(where: \.isLink) ? "link" : "photo")
+                .font(.system(size: 17))
+                .foregroundStyle(accent)
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(image.url.lastPathComponent).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text("\(image.format.rawValue) · \(image.width) × \(image.height) · \(image.depth) бит · \(byteText(image.stamp.size))")
+                    .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                if let partial = image.partial {
+                    Label(partial, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if let status = model.statuses[image.id] {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(model.exports[image.id] == nil ? Color.secondary : Color.green)
+                    .lineLimit(2).multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 185, alignment: .trailing)
+                    .help(status)
+            }
+        }
+        .padding(.vertical, 5)
+        .help(image.references.map { $0.url.path }.joined(separator: "\n") + "\n" + image.url.path)
+    }
+
+    private func issueRow(_ issue: ImportIssue) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(issue.url.lastPathComponent, systemImage: "exclamationmark.triangle")
+                .font(.callout.weight(.medium)).foregroundStyle(.orange)
+            Text(issue.message).font(.caption).foregroundStyle(.secondary)
+        }
+        .help(issue.url.path)
+    }
+
+    private func details(_ image: InputImage) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Исходник").font(.caption.weight(.semibold))
+            Text(image.url.path).lineLimit(1).truncationMode(.middle).help(image.url.path)
+            ForEach(Array(image.references.filter { $0.url.path != image.url.path }.prefix(3)), id: \.self) { reference in
+                Label(reference.url.path, systemImage: "link").lineLimit(1).truncationMode(.middle).help(reference.url.path)
+            }
+            if let result = model.exports[image.id] {
+                HStack {
+                    Text(result.scoreNote)
+                    Spacer()
+                    Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting([result.url]) }
+                        .buttonStyle(.link)
+                }
+            }
+        }
+        .font(.caption)
+        .textSelection(.enabled)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+    }
+
+    private var inspector: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Конвертация").font(.headline)
+                    Picker("Режим", selection: $model.settings.automatic) {
+                        Text("Автоподбор").tag(true)
+                        Text("Вручную").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    if model.settings.automatic {
+                        Picker("Подбор формата", selection: $model.settings.commonFormat) {
+                            Text("Один формат на всю партию").tag(true)
+                            Text("Для каждого снимка").tag(false)
+                        }
+                        Text(model.settings.commonFormat
+                             ? "Выбирает формат с наименьшим общим объёмом среди тех, что прошли проверку качества на каждом снимке."
+                             : "Подбирает формат отдельно для каждого снимка. Детали проверяются в исходном масштабе.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Toggle("Включить JPEG XL в автоподбор", isOn: $model.settings.allowJPEGXL)
+                    } else {
+                        Picker("Формат", selection: $model.settings.format) {
+                            ForEach(OutputFormat.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        if !model.settings.format.alwaysLossless {
+                            Toggle("Сжатие без потерь", isOn: $model.settings.lossless)
+                                .disabled(!model.settings.format.supportsLossless)
+                        }
+                        if !model.settings.format.alwaysLossless &&
+                           (!model.settings.lossless || !model.settings.format.supportsLossless) {
+                            HStack {
+                                Text("Качество")
+                                Slider(value: Binding(
+                                    get: { Double(model.settings.quality) },
+                                    set: { model.settings.quality = Int($0) }
+                                ), in: 1...100, step: 1)
+                                Text("\(model.settings.quality)")
+                                    .monospacedDigit().frame(width: 29, alignment: .trailing)
+                            }
+                        }
+                        if model.settings.format == .jpeg {
+                            ColorPicker("Фон для прозрачности", selection: Binding(
+                                get: {
+                                    let rgb = model.settings.background
+                                    return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
+                                },
+                                set: { color in
+                                    if let rgb = NSColor(color).usingColorSpace(.sRGB) {
+                                        model.settings.background = RGB(r: rgb.redComponent, g: rgb.greenComponent, b: rgb.blueComponent)
+                                    }
+                                }
+                            ), supportsOpacity: false)
+                        }
+                    }
+                    Toggle("Преобразовать цвета в sRGB", isOn: $model.settings.convertToSRGB)
+                    Toggle("Удалить геоданные", isOn: $model.settings.removeLocation)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 9) {
+                    Text("Файлы").font(.headline)
+                    Toggle("Импортировать вложенные папки", isOn: $model.recursive)
+                    Text("Выходная папка").font(.callout.weight(.medium))
+                    HStack {
+                        TextField("/путь/к/результатам", text: $model.destinationPath)
+                            .textFieldStyle(.roundedBorder)
+                        Button { model.browseDestination() } label: { Image(systemName: "folder") }
+                            .help("Выбрать выходную папку в Finder")
+                    }
+                    Picker("После завершения", selection: $model.sourceAction) {
+                        ForEach(SourceAction.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Text("Для файлов, добавленных через ссылку, действие применяется к ссылке.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("Выходной объём").font(.headline)
+                        Spacer()
+                        Button("Оценить") { model.estimateSize() }
+                            .disabled(model.eligible.isEmpty)
+                    }
+                    if let estimate = model.estimate {
+                        if let format = estimate.commonFormat {
+                            Text("По пробам: \(format.rawValue)").font(.callout.weight(.semibold))
+                        }
+                        Text("Около \(byteText(estimate.expected))").font(.title3.bold()).monospacedDigit()
+                        if estimate.low != estimate.high {
+                            Text("Диапазон \(byteText(estimate.low)) – \(byteText(estimate.high))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("Пробных файлов: \(estimate.sampleCount). Оценка для \(estimate.predictedCount) из \(model.eligible.count).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !model.exports.isEmpty {
+                        Text("Записано \(byteText(model.bytesOut))").font(.title3.bold()).monospacedDigit()
+                    } else {
+                        Text("Оценка по пробному кодированию полноразмерных снимков.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(20)
+            .disabled(busy)
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    private var footer: some View {
+        HStack(spacing: 14) {
+            if let job = model.job {
+                if job == .converting && model.totalItems > 0 && model.batchPhase.isEmpty {
+                    ProgressView(value: Double(model.completedItems), total: Double(model.totalItems))
+                        .frame(width: 140)
+                    Text("\(model.completedItems) из \(model.totalItems)").monospacedDigit()
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text(job == .converting && !model.batchPhase.isEmpty ? model.batchPhase : job.title).foregroundStyle(.secondary)
+            } else if let cleanup = model.cleanupCount {
+                Text("Обработано исходников или ссылок: \(cleanup)").foregroundStyle(.secondary)
+            } else if model.batchFinished {
+                let formats = Set(model.exports.values.map(\.format))
+                let formatNote = formats.count == 1 ? " · \(formats.first ?? "")" : ""
+                Text("Записано \(model.exports.count) из \(model.totalItems) · \(byteText(model.bytesOut))\(formatNote)")
+                    .foregroundStyle(.secondary)
+            } else if !model.exports.isEmpty {
+                Text("Сохранено \(model.exports.count) · \(byteText(model.bytesOut))").foregroundStyle(.secondary)
+            }
+            Spacer()
+            if busy && model.job != .cleanup {
+                Button("Отменить") { model.cancel() }.keyboardShortcut(.cancelAction)
+            }
+            if !busy && !model.cleanupItems.isEmpty {
+                Menu("Действия с исходниками") {
+                    Button(SourceAction.rename.rawValue) { model.proposedAction = .rename }
+                    Button(SourceAction.trash.rawValue) { model.proposedAction = .trash }
+                }
+                .fixedSize()
+            }
+            Button("Конвертировать") {
+                if Batch.notices(for: model.settings, images: model.eligible).isEmpty {
+                    model.convert()
+                } else {
+                    model.confirmConversion = true
+                }
+            }
+            .keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || model.eligible.isEmpty || model.destination == nil)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    private var pathsSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Пути к исходникам").font(.title3.bold())
+            Text("Введите путь к файлу, папке или ссылке на каждой строке.").foregroundStyle(.secondary)
+            TextEditor(text: $model.sourcePaths)
+                .font(.system(.body, design: .monospaced))
+                .padding(5)
+                .border(.secondary.opacity(0.25))
+                .frame(minHeight: 160)
+            HStack {
+                Spacer()
+                Button("Отмена") { model.showPaths = false }.keyboardShortcut(.cancelAction)
+                Button("Добавить") {
+                    model.showPaths = false
+                    model.importPaths()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.sourcePaths.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(20).frame(width: 565)
+    }
+
+    private func cleanupSheet(_ action: SourceAction) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(action.rawValue).font(.title3.bold())
+            Text("Будет обработано объектов: \(model.cleanupItems.count).").foregroundStyle(.secondary)
+            List(model.cleanupItems) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(item.reference.url.path, systemImage: item.reference.isLink ? "link" : "doc")
+                        .font(.callout)
+                    if item.reference.isLink {
+                        Text("Снимок: \(item.result.input.url.path)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .textSelection(.enabled)
+            }
+            .frame(minHeight: 220)
+            HStack {
+                Spacer()
+                Button("Оставить") { model.proposedAction = nil }.keyboardShortcut(.cancelAction)
+                Button(action.rawValue, role: action == .trash ? .destructive : nil) {
+                    model.performCleanup(action)
+                }
+            }
+        }.padding(20).frame(width: 675)
+    }
+}

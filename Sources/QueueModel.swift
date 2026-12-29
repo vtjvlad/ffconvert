@@ -216,7 +216,7 @@ final class QueueModel: ObservableObject {
         startedAt = Date()
         lastFailure = nil
         groups = [:]
-        groupCount = min(configuration.groupCount, inputs.count)
+        groupCount = min(max(1, configuration.groupCount), Settings.maximumGroupCount, inputs.count)
         conversionNames = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, $0.url.lastPathComponent) })
         let preferredFormat = estimate?.commonFormat
         batchFinished = false

@@ -50,6 +50,7 @@ struct RGB: Equatable, Sendable {
 struct Settings: Equatable, Sendable {
     var automatic = true
     var commonFormat = true
+    static let maximumGroupCount = 16
     var groupCount = 1
     var allowJPEGXL = false
     var format: OutputFormat = .avif

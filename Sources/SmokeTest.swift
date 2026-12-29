@@ -150,6 +150,15 @@ enum SmokeTest {
         try require(actualFormats.first == "PNG" || actualFormats.first == "TIFF",
                     "Common mode must preserve precision and leave JPEG XL out by default")
         print("Common batch: \(actualFormats.first!), \(common.count) images")
+        let sixteenFolder = base.appendingPathComponent("Sixteen groups")
+        try fm.createDirectory(at: sixteenFolder, withIntermediateDirectories: false)
+        let groupInputs = try (1...17).map { index in
+            let url = sixteenFolder.appendingPathComponent("source-\(index).png")
+            try fm.copyItem(at: original, to: url)
+            return url
+        }
+        let seventeen = try importer.scan(groupInputs).images
+        try await verifyMaximumGroups(seventeen, base: base)
         let mutatedReference = Batch.cleanupItems(auto)
         try Data([1, 2, 3]).write(to: original)
         let changed = Batch.cleanup(mutatedReference, action: .rename)
@@ -177,6 +186,24 @@ enum SmokeTest {
             try require(model.completedItems == model.totalItems, "The progress count did not reach the total")
             try require(model.groups.values.map(\.total).sorted() == [2, 3, 3] && model.groups.values.allSatisfy { $0.completed == $0.total }, "Batch progress must include the final partial group")
         }
+    }
+
+    @MainActor
+    private static func verifyMaximumGroups(_ images: [InputImage], base: URL) async throws {
+        let model = QueueModel()
+        model.images = images
+        model.settings.automatic = false
+        model.settings.format = .png
+        model.settings.groupCount = Settings.maximumGroupCount
+        model.destinationPath = base.appendingPathComponent("Sixteen results").path
+        model.requestConversion()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while model.job != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try require(model.batchFinished && model.exports.count == 17, "The 16-group job must export all 17 files")
+        try require(model.groups.count == 16 && model.groups.values.filter { $0.total == 2 }.count == 1,
+                    "17 files must be split into 16 groups with one group of two")
     }
 
     private static func successfulBatch(_ inputs: [InputImage], _ settings: Settings, _ output: URL) async throws -> [Export] {

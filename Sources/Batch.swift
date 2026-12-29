@@ -92,7 +92,7 @@ enum Batch {
     ) async throws -> [Export] {
         let folder = try prepareDestination(destination)
         guard !images.isEmpty else { return [] }
-        let count = min(max(1, settings.groupCount), images.count)
+        let count = min(max(1, settings.groupCount), Settings.maximumGroupCount, images.count)
         let baseSize = images.count / count
         let extra = images.count % count
         return try await withThrowingTaskGroup(of: (Int, [Export]).self) { tasks in

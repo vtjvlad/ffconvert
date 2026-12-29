@@ -13,7 +13,14 @@ struct Launch {
     }
 }
 
+final class DockIconDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.applicationIconImage = NSImage(named: "DockArtwork")
+    }
+}
+
 struct FFConvertApp: App {
+    @NSApplicationDelegateAdaptor(DockIconDelegate.self) private var dockIconDelegate
     @StateObject private var model = QueueModel()
 
     var body: some Scene {
@@ -139,11 +146,15 @@ struct WorkspaceView: View {
                     }
                 } label: { Label("Входные форматы", systemImage: "line.3.horizontal.decrease") }
                 .fixedSize()
+                .padding(.horizontal, 5)
+                .glassEffect(.regular.interactive(), in: Capsule())
                 .disabled(busy)
                 Button { model.removeSelected() } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.glass)
                     .help("Убрать выбранный файл из очереди")
                     .disabled(busy || model.selection == nil)
                 Button { model.clear() } label: { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.glass)
                     .help("Очистить очередь")
                     .disabled(busy || (model.images.isEmpty && model.importIssues.isEmpty))
             }
@@ -153,13 +164,16 @@ struct WorkspaceView: View {
                 Spacer()
                 VStack(spacing: 10) {
                     Image(systemName: "tray.and.arrow.down")
-                        .font(.system(size: 38, weight: .light))
+                        .font(.system(size: 34, weight: .light))
                         .foregroundStyle(accent)
+                        .frame(width: 68, height: 68)
+                        .glassEffect(.regular.tint(accent.opacity(0.20)), in: RoundedRectangle(cornerRadius: 23))
                     Text("Перетащите файлы или папки").font(.title3.weight(.semibold))
                     Text("Поддерживаются файлы из разных папок, символические ссылки и псевдонимы Finder.")
                         .frame(maxWidth: 305).multilineTextAlignment(.center)
                         .font(.callout).foregroundStyle(.secondary)
                     Button("Выбрать исходники…") { model.chooseInputs() }
+                        .buttonStyle(.glassProminent)
                         .disabled(busy)
                         .padding(.top, 4)
                 }
@@ -190,6 +204,7 @@ struct WorkspaceView: View {
         }
         .background(model.isDropTarget ? accent.opacity(0.14) : Color(nsColor: .textBackgroundColor).opacity(0.72),
                     in: RoundedRectangle(cornerRadius: 20))
+        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(accent.opacity(model.isDropTarget ? 0.85 : 0.13)) }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .dropDestination(for: URL.self) { urls, _ in
             guard !busy else { return false }
@@ -261,9 +276,9 @@ struct WorkspaceView: View {
 
     private var inspector: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Конвертация").font(.headline)
+                    Label("Конвертация", systemImage: "slider.horizontal.3").font(.headline)
                     Picker("Режим", selection: $model.settings.automatic) {
                         Text("Автоподбор").tag(true)
                         Text("Вручную").tag(false)
@@ -317,12 +332,23 @@ struct WorkspaceView: View {
                     Toggle("Преобразовать цвета в sRGB", isOn: $model.settings.convertToSRGB)
                     Toggle("Удалить геоданные", isOn: $model.settings.removeLocation)
                 }
-                Divider()
+                .modifier(GlassInset())
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Файлы").font(.headline)
+                    Label("Файлы", systemImage: "folder").font(.headline)
                     Toggle("Импортировать вложенные папки", isOn: $model.recursive)
-                    Picker("Параллельные группы", selection: $model.settings.groupCount) {
-                        ForEach(1...4, id: \.self) { count in Text("\(count)").tag(count) }
+                    HStack {
+                        Label("Параллельные группы", systemImage: "square.stack.3d.up")
+                        Spacer()
+                        Stepper(value: $model.settings.groupCount, in: 1...Settings.maximumGroupCount) {
+                            Text("\(model.settings.groupCount)")
+                                .font(.callout.weight(.semibold).monospacedDigit())
+                                .frame(minWidth: 24)
+                        }
+                        .accessibilityLabel("Число параллельных групп")
+                        .accessibilityValue("\(model.settings.groupCount)")
+                        .fixedSize()
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .glassEffect(.regular.interactive(), in: Capsule())
                     }
                     if model.settings.groupCount > 1 {
                         Text(model.settings.automatic && model.settings.commonFormat
@@ -344,10 +370,10 @@ struct WorkspaceView: View {
                     Text("Для файлов, добавленных через ссылку, действие применяется к ссылке.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Divider()
+                .modifier(GlassInset())
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text("Выходной объём").font(.headline)
+                        Label("Выходной объём", systemImage: "internaldrive").font(.headline)
                         Spacer()
                         Button("Оценить") { model.estimateSize() }
                             .buttonStyle(.glass)
@@ -371,8 +397,9 @@ struct WorkspaceView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
+                .modifier(GlassInset())
             }
-            .padding(20)
+            .padding(12)
             .disabled(busy)
         }
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
@@ -443,23 +470,17 @@ struct WorkspaceView: View {
             }
             ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems)))
                 .accessibilityLabel("Общий прогресс очереди")
-            ForEach(model.groups.keys.sorted(), id: \.self) { number in
-                if let group = model.groups[number] {
-                    HStack {
-                        Text("Группа \(number) · \(group.completed)/\(group.total)")
-                            .monospacedDigit()
-                        Spacer()
-                        if let analysis = group.analysis {
-                            Text("Анализ \(analysis.format.rawValue) · \(analysis.checked)/\(analysis.inputCount)")
-                        } else if let file = group.file {
-                            Text(file).lineLimit(1).truncationMode(.middle)
-                        } else if group.completed == group.total {
-                            Label("Завершена", systemImage: "checkmark")
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 8)], spacing: 8) {
+                    ForEach(model.groups.keys.sorted(), id: \.self) { number in
+                        if let group = model.groups[number] {
+                            groupCard(number, group: group)
                         }
                     }
-                    .font(.caption).foregroundStyle(.secondary)
                 }
+                .padding(.vertical, 2)
             }
+            .frame(height: model.groupCount <= 3 ? 70 : 154)
             if let failure = model.lastFailure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange).lineLimit(2)
@@ -468,6 +489,33 @@ struct WorkspaceView: View {
         .padding(.horizontal, 16).padding(.vertical, 13)
         .glassEffect(.regular.tint(accent.opacity(0.10)), in: RoundedRectangle(cornerRadius: 22))
         .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func groupCard(_ number: Int, group: QueueModel.GroupProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Группа \(number)").fontWeight(.semibold)
+                Spacer()
+                Text("\(group.completed)/\(group.total)").monospacedDigit()
+            }
+            ProgressView(value: group.analysis?.fraction ?? Double(group.completed) / Double(max(1, group.total)))
+                .accessibilityLabel("Прогресс группы \(number)")
+            Group {
+                if let analysis = group.analysis {
+                    Text("Анализ \(analysis.format.rawValue) · \(analysis.checked)/\(analysis.inputCount)")
+                } else if let file = group.file {
+                    Text(file).truncationMode(.middle)
+                } else {
+                    Text(group.completed == group.total ? "Завершена" : "Подготовка")
+                }
+            }
+            .lineLimit(1)
+            .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.10)) }
     }
 
     @ViewBuilder
@@ -509,12 +557,14 @@ struct WorkspaceView: View {
             Text("Введите путь к файлу, папке или ссылке на каждой строке.").foregroundStyle(.secondary)
             TextEditor(text: $model.sourcePaths)
                 .font(.system(.body, design: .monospaced))
-                .padding(5)
-                .border(.secondary.opacity(0.25))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.12)) }
                 .frame(minHeight: 160)
             HStack {
                 Spacer()
-                Button("Отмена") { model.showPaths = false }.keyboardShortcut(.cancelAction)
+                Button("Отмена") { model.showPaths = false }.buttonStyle(.glass).keyboardShortcut(.cancelAction)
                 Button("Добавить") {
                     model.showPaths = false
                     model.importPaths()
@@ -523,7 +573,7 @@ struct WorkspaceView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.sourcePaths.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }.padding(20).frame(width: 565)
+        }.padding(20).frame(width: 565).modifier(GlassDialog())
     }
 
     private func cleanupSheet(_ action: SourceAction) -> some View {
@@ -543,11 +593,33 @@ struct WorkspaceView: View {
             .frame(minHeight: 220)
             HStack {
                 Spacer()
-                Button("Оставить") { model.proposedAction = nil }.keyboardShortcut(.cancelAction)
+                Button("Оставить") { model.proposedAction = nil }.buttonStyle(.glass).keyboardShortcut(.cancelAction)
                 Button(action.rawValue, role: action == .trash ? .destructive : nil) {
                     model.performCleanup(action)
                 }
+                .buttonStyle(.glassProminent)
             }
-        }.padding(20).frame(width: 675)
+        }.padding(20).frame(width: 675).modifier(GlassDialog())
+    }
+}
+
+private struct GlassInset: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08)) }
+    }
+}
+
+private struct GlassDialog: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background {
+                LinearGradient(colors: [.blue.opacity(0.16), .teal.opacity(0.08)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
     }
 }

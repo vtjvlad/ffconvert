@@ -321,14 +321,13 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Файлы").font(.headline)
                     Toggle("Импортировать вложенные папки", isOn: $model.recursive)
-                    Picker("Размер группы", selection: $model.settings.batchSize) {
-                        Text("Вся очередь").tag(0)
-                        ForEach([10, 25, 50, 100, 250], id: \.self) { size in
-                            Text("\(size) файлов").tag(size)
-                        }
+                    Picker("Параллельные группы", selection: $model.settings.groupCount) {
+                        ForEach(1...4, id: \.self) { count in Text("\(count)").tag(count) }
                     }
-                    if model.settings.batchSize > 0 && model.settings.automatic && model.settings.commonFormat {
-                        Text("Общий формат выбирается отдельно для каждой группы.")
+                    if model.settings.groupCount > 1 {
+                        Text(model.settings.automatic && model.settings.commonFormat
+                             ? "Файлы распределяются поровну. Каждая группа подбирает свой формат."
+                             : "Файлы распределяются поровну между группами.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Выходная папка").font(.callout.weight(.medium))
@@ -355,7 +354,7 @@ struct WorkspaceView: View {
                             .disabled(model.eligible.isEmpty)
                     }
                     if let estimate = model.estimate {
-                        if model.settings.batchSize == 0, let format = estimate.commonFormat {
+                        if model.settings.groupCount == 1, let format = estimate.commonFormat {
                             Text("По пробам: \(format.rawValue)").font(.callout.weight(.semibold))
                         }
                         Text("Около \(byteText(estimate.expected))").font(.title3.bold()).monospacedDigit()
@@ -444,11 +443,22 @@ struct WorkspaceView: View {
             }
             ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems)))
                 .accessibilityLabel("Общий прогресс очереди")
-            if let analysis = model.analysisProgress {
-                Text("Проверка \(analysis.format.rawValue) · формат \(analysis.formatNumber) из \(analysis.formatCount) · \(analysis.checked) из \(analysis.inputCount) файлов")
+            ForEach(model.groups.keys.sorted(), id: \.self) { number in
+                if let group = model.groups[number] {
+                    HStack {
+                        Text("Группа \(number) · \(group.completed)/\(group.total)")
+                            .monospacedDigit()
+                        Spacer()
+                        if let analysis = group.analysis {
+                            Text("Анализ \(analysis.format.rawValue) · \(analysis.checked)/\(analysis.inputCount)")
+                        } else if let file = group.file {
+                            Text(file).lineLimit(1).truncationMode(.middle)
+                        } else if group.completed == group.total {
+                            Label("Завершена", systemImage: "checkmark")
+                        }
+                    }
                     .font(.caption).foregroundStyle(.secondary)
-            } else if let file = model.currentFile {
-                Label(file, systemImage: "doc").font(.caption).lineLimit(1).truncationMode(.middle)
+                }
             }
             if let failure = model.lastFailure {
                 Label(failure, systemImage: "exclamationmark.triangle")
@@ -462,7 +472,7 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var progressMetrics: some View {
-        Text("Группа \(model.batchNumber) из \(model.batchCount) · \(model.batchCompleted)/\(model.filesInBatch)")
+        Text("Групп \(model.groupCount)")
         Text("Очередь \(model.completedItems)/\(model.totalItems)")
         Text("Сохранено \(model.exports.count) · \(byteText(model.bytesOut))")
         Text("Ошибки \(model.completedItems - model.exports.count)")
@@ -471,7 +481,7 @@ struct WorkspaceView: View {
     @ViewBuilder
     private func jobProgress(_ job: QueueModel.Job) -> some View {
         if job == .converting {
-            if let analysis = model.analysisProgress {
+            if model.groupCount == 1, let analysis = model.groups[1]?.analysis {
                 ProgressView(value: analysis.fraction) {
                     Text("Анализ · \(analysis.format.rawValue) · формат \(analysis.formatNumber) из \(analysis.formatCount)")
                 } currentValueLabel: {
@@ -481,7 +491,7 @@ struct WorkspaceView: View {
                 .frame(minWidth: 225, maxWidth: 320)
             } else {
                 ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems))) {
-                    Text(model.settings.automatic && model.settings.commonFormat ? "Сохранение" : "Конвертация")
+                    Text(model.groupCount > 1 ? "Параллельная конвертация · \(model.groupCount) групп" : "Конвертация")
                 } currentValueLabel: {
                     Text("\(model.completedItems) из \(model.totalItems) файлов").monospacedDigit()
                 }

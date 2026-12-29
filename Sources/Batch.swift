@@ -84,42 +84,59 @@ enum Batch {
 
     static func run(
         _ images: [InputImage], settings: Settings, destination: URL,
-        progress: @Sendable (FileStamp.Identity, String) async -> Void,
-        analysis: @Sendable (AnalysisProgress) async -> Void = { _ in },
+        progress: @escaping @Sendable (Int, FileStamp.Identity, String) async -> Void,
+        analysis: @escaping @Sendable (Int, AnalysisProgress) async -> Void = { _, _ in },
         preferredFormat: OutputFormat? = nil,
-        batchStarted: @Sendable (Int, Int, Int) async -> Void = { _, _, _ in },
-        finished: @Sendable (BatchItem) async -> Void
+        batchStarted: @escaping @Sendable (Int, Int) async -> Void = { _, _ in },
+        finished: @escaping @Sendable (Int, BatchItem) async -> Void
     ) async throws -> [Export] {
         let folder = try prepareDestination(destination)
         guard !images.isEmpty else { return [] }
-        let size = settings.batchSize > 0 ? min(settings.batchSize, images.count) : images.count
-        let count = (images.count - 1) / size + 1
-        let codecs = ImageCodecs()
-        var completed: [Export] = []
-        for (index, start) in stride(from: 0, to: images.count, by: size).enumerated() {
-            try Task.checkCancellation()
-            let group = Array(images[start..<min(start + size, images.count)])
-            await batchStarted(index + 1, count, group.count)
-            do {
-                let exports = try await runGroup(group, settings: settings, folder: folder, codecs: codecs,
-                                                 progress: progress, analysis: analysis,
-                                                 preferredFormat: preferredFormat, finished: finished)
-                completed.append(contentsOf: exports)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                guard count > 1 else { throw error }
-                for input in group {
+        let count = min(max(1, settings.groupCount), images.count)
+        let baseSize = images.count / count
+        let extra = images.count % count
+        return try await withThrowingTaskGroup(of: (Int, [Export]).self) { tasks in
+            for index in 0..<count {
+                let start = index * baseSize + min(index, extra)
+                let size = baseSize + (index < extra ? 1 : 0)
+                let inputs = Array(images[start..<start + size])
+                tasks.addTask {
                     try Task.checkCancellation()
-                    await finished(BatchItem(input: input, outcome: .failure(ConversionError(error.localizedDescription))))
+                    let number = index + 1
+                    await batchStarted(number, size)
+                    do {
+                        let exports = try await runGroup(
+                            inputs, settings: settings, folder: folder, codecs: ImageCodecs(),
+                            parallelAnalysis: count == 1,
+                            progress: { await progress(number, $0, $1) },
+                            analysis: { await analysis(number, $0) },
+                            preferredFormat: preferredFormat,
+                            finished: { await finished(number, $0) }
+                        )
+                        return (index, exports)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        guard count > 1 else { throw error }
+                        let issue = ConversionError(error.localizedDescription)
+                        for input in inputs {
+                            try Task.checkCancellation()
+                            await finished(number, BatchItem(input: input, outcome: .failure(issue)))
+                        }
+                        return (index, [])
+                    }
                 }
             }
+            var exports = Array(repeating: [Export](), count: count)
+            for try await (index, groupExports) in tasks {
+                exports[index] = groupExports
+            }
+            return exports.flatMap { $0 }
         }
-        return completed
     }
 
     private static func runGroup(
-        _ images: [InputImage], settings: Settings, folder: URL, codecs: ImageCodecs,
+        _ images: [InputImage], settings: Settings, folder: URL, codecs: ImageCodecs, parallelAnalysis: Bool,
         progress: @Sendable (FileStamp.Identity, String) async -> Void,
         analysis: @Sendable (AnalysisProgress) async -> Void, preferredFormat: OutputFormat?,
         finished: @Sendable (BatchItem) async -> Void
@@ -129,7 +146,7 @@ enum Batch {
         let common: CommonChoice?
         if settings.automatic && settings.commonFormat {
             common = try await chooseCommonFormat(images, settings: settings, work: work,
-                                                  preferredFormat: preferredFormat, report: analysis)
+                                                  preferredFormat: preferredFormat, parallel: parallelAnalysis, report: analysis)
         } else {
             common = nil
         }
@@ -301,7 +318,7 @@ enum Batch {
     private static func chooseCommonFormat(
         _ images: [InputImage], settings: Settings, work: URL,
         weights: [FileStamp.Identity: Double] = [:], preferredFormat: OutputFormat? = nil,
-        report: @Sendable (AnalysisProgress) async -> Void = { _ in }
+        parallel: Bool = true, report: @Sendable (AnalysisProgress) async -> Void = { _ in }
     ) async throws -> CommonChoice {
         guard !images.isEmpty else { throw ConversionError("Нет изображений для анализа.") }
         let hasHighDepth = images.contains { $0.depth > 8 }
@@ -318,7 +335,7 @@ enum Batch {
             formats.contains(preferred) ? [preferred] + formats.filter { $0 != preferred } : nil
         } ?? formats
         let pixelsPerWorker = ProcessInfo.processInfo.physicalMemory >= 16 * 1024 * 1024 * 1024 ? 32_000_000 : 12_000_000
-        let width = images.allSatisfy {
+        let width = parallel && images.allSatisfy {
             $0.width > 0 && $0.height > 0 && $0.width <= pixelsPerWorker / $0.height
         } ? min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)) : 1
         let workers = (0..<width).map { _ in ImageCodecs() }

@@ -123,7 +123,7 @@ enum SmokeTest {
         let interrupted = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             _ = try await Batch.run(direct.images, settings: settings, destination: interruptedOutput,
-                                    progress: { _, _ in }, finished: { _ in })
+                                    progress: { _, _, _ in }, finished: { _, _ in })
         }
         do {
             try await interrupted.value
@@ -162,7 +162,7 @@ enum SmokeTest {
         model.images = images
         model.settings.automatic = false
         model.settings.format = .png
-        model.settings.batchSize = 3
+        model.settings.groupCount = 3
         for estimating in [false, true] {
             model.destinationPath = base.appendingPathComponent(estimating ? "After estimate" : "Without estimate").path
             if estimating { model.estimateSize() }
@@ -175,12 +175,12 @@ enum SmokeTest {
             try require(model.batchFinished && model.exports.count == images.count,
                         "The queue did not export all files through the conversion action")
             try require(model.completedItems == model.totalItems, "The progress count did not reach the total")
-            try require(model.batchNumber == 3 && model.batchCompleted == 2, "Batch progress must include the final partial group")
+            try require(model.groups.values.map(\.total).sorted() == [2, 3, 3] && model.groups.values.allSatisfy { $0.completed == $0.total }, "Batch progress must include the final partial group")
         }
     }
 
     private static func successfulBatch(_ inputs: [InputImage], _ settings: Settings, _ output: URL) async throws -> [Export] {
-        let results = try await Batch.run(inputs, settings: settings, destination: output, progress: { _, _ in }) { item in
+        let results = try await Batch.run(inputs, settings: settings, destination: output, progress: { _, _, _ in }) { _, item in
             if case .failure(let error) = item.outcome {
                 FileHandle.standardError.write(Data("\(settings.format.rawValue): \(error.localizedDescription)\n".utf8))
             }

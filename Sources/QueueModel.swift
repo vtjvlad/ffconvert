@@ -22,7 +22,7 @@ final class QueueModel: ObservableObject {
     @Published var images: [InputImage] = [] { didSet { updateQueueSummary() } }
     @Published var importIssues: [ImportIssue] = []
     @Published var cleanupIssues: [ImportIssue] = []
-    @Published var settings = Settings()
+    @Published var settings = Settings(groupCount: 2)
     @Published var destinationPath = ""
     @Published var sourcePaths = ""
     @Published var recursive = false
@@ -36,14 +36,17 @@ final class QueueModel: ObservableObject {
     @Published var announcedError: String?
     @Published var showProgressDetails = false
     @Published private(set) var startedAt: Date?
-    @Published private(set) var batchNumber = 1
-    @Published private(set) var batchCount = 1
-    @Published private(set) var filesInBatch = 0
-    @Published private(set) var batchCompleted = 0
-    @Published private(set) var currentFile: String?
+    struct GroupProgress {
+        let total: Int
+        var completed = 0
+        var file: String?
+        var analysis: AnalysisProgress?
+    }
+
+    @Published private(set) var groups: [Int: GroupProgress] = [:]
+    @Published private(set) var groupCount = 0
     @Published private(set) var lastFailure: String?
     private var conversionNames: [FileStamp.Identity: String] = [:]
-    @Published var analysisProgress: AnalysisProgress?
     @Published private(set) var conversionQueued = false
     @Published var completedItems = 0
     @Published var totalItems = 0
@@ -212,13 +215,9 @@ final class QueueModel: ObservableObject {
         job = .converting
         startedAt = Date()
         lastFailure = nil
-        currentFile = nil
-        batchNumber = 1
-        batchCount = 1
-        batchCompleted = 0
-        filesInBatch = inputs.count
+        groups = [:]
+        groupCount = min(configuration.groupCount, inputs.count)
         conversionNames = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, $0.url.lastPathComponent) })
-        analysisProgress = nil
         let preferredFormat = estimate?.commonFormat
         batchFinished = false
         cleanupCount = nil
@@ -233,11 +232,11 @@ final class QueueModel: ObservableObject {
             do {
                 let results = try await Batch.run(
                     inputs, settings: configuration, destination: destination,
-                    progress: { [weak self] id, message in await self?.setStatus(id, message) },
-                    analysis: { [weak self] progress in await self?.setAnalysis(progress) },
+                    progress: { [weak self] group, id, message in await self?.setStatus(group, id, message) },
+                    analysis: { [weak self] group, progress in await self?.setAnalysis(group, progress) },
                     preferredFormat: preferredFormat,
-                    batchStarted: { [weak self] index, count, files in await self?.startGroup(index, count, files) },
-                    finished: { [weak self] item in await self?.record(item) }
+                    batchStarted: { [weak self] index, files in await self?.startGroup(index, files) },
+                    finished: { [weak self] group, item in await self?.record(group, item) }
                 )
                 try Task.checkCancellation()
                 await self?.showResults(results)
@@ -249,26 +248,27 @@ final class QueueModel: ObservableObject {
         }
     }
 
-    private func startGroup(_ index: Int, _ count: Int, _ files: Int) {
-        batchNumber = index
-        batchCount = count
-        filesInBatch = files
-        batchCompleted = 0
-        currentFile = nil
-        analysisProgress = nil
+    private func startGroup(_ index: Int, _ files: Int) {
+        groups[index] = GroupProgress(total: files)
     }
 
-    private func setStatus(_ id: FileStamp.Identity, _ message: String) {
+    private func setStatus(_ group: Int, _ id: FileStamp.Identity, _ message: String) {
         statuses[id] = message
-        currentFile = conversionNames[id]
-        if analysisProgress != nil { analysisProgress = nil }
+        groups[group]?.file = conversionNames[id]
+        groups[group]?.analysis = nil
     }
 
-    private func setAnalysis(_ progress: AnalysisProgress) { analysisProgress = progress }
+    private func setAnalysis(_ group: Int, _ progress: AnalysisProgress) {
+        groups[group]?.analysis = progress
+    }
 
-    private func record(_ item: BatchItem) {
+    private func record(_ group: Int, _ item: BatchItem) {
         completedItems += 1
-        batchCompleted += 1
+        groups[group]?.completed += 1
+        if groups[group]?.completed == groups[group]?.total {
+            groups[group]?.file = nil
+            groups[group]?.analysis = nil
+        }
         switch item.outcome {
         case .success(let result):
             exports[item.input.id] = result
@@ -330,7 +330,6 @@ final class QueueModel: ObservableObject {
         job = nil
         task = nil
         conversionNames = [:]
-        analysisProgress = nil
         if conversionQueued {
             conversionQueued = false
             convert()

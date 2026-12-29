@@ -12,6 +12,7 @@
 		4F371A9DCFDD1A3E2ADA377E /* Imports.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AACE304FAECE92C2768AC67 /* Imports.swift */; };
 		A59B3ACF85A71480173267CB /* QueueModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 897AB8F80D37D2835E499BD9 /* QueueModel.swift */; };
 		A5B9866C3E06E9D6AD9E4E85 /* FFConvertApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82017ED64F94544188E98F19 /* FFConvertApp.swift */; };
+		B2D0A69D6918694824E7490B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CB70DC5F0EE566A75B900AD5 /* Assets.xcassets */; };
 		D7085AD92EE7C1F70758794C /* SmokeTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C6CB67C5BC6988DD436C843 /* SmokeTest.swift */; };
 /* End PBXBuildFile section */
 
@@ -23,6 +24,7 @@
 		82017ED64F94544188E98F19 /* FFConvertApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FFConvertApp.swift; sourceTree = "<group>"; };
 		897AB8F80D37D2835E499BD9 /* QueueModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueModel.swift; sourceTree = "<group>"; };
 		B5A1039CF31812DA9BEDD691 /* FFConvert.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FFConvert.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CB70DC5F0EE566A75B900AD5 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -45,6 +47,7 @@
 		C44BC2ABEB54580030363D87 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				CB70DC5F0EE566A75B900AD5 /* Assets.xcassets */,
 				0BCBD8259EED6CBB9E31BCA6 /* Batch.swift */,
 				523A9DFBE057EA3B52C76D85 /* Codecs.swift */,
 				82017ED64F94544188E98F19 /* FFConvertApp.swift */,
@@ -63,6 +66,7 @@
 			buildConfigurationList = A45B8226FFCACC3C5D405812 /* Build configuration list for PBXNativeTarget "FFConvert" */;
 			buildPhases = (
 				A3234B840E96A105391EC027 /* Sources */,
+				3BEBC3B03BB3CFB587FCC8FB /* Resources */,
 				821464CCC4E9164D6584765F /* Bundle image codecs */,
 			);
 			buildRules = (
@@ -105,6 +109,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		3BEBC3B03BB3CFB587FCC8FB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B2D0A69D6918694824E7490B /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
 		821464CCC4E9164D6584765F /* Bundle image codecs */ = {
@@ -216,7 +231,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FFConvert;
@@ -225,7 +240,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = local.ffconvert.app;
 				SDKROOT = macosx;
 			};
@@ -236,7 +251,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_HARDENED_RUNTIME = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = FFConvert;
@@ -245,7 +260,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = local.ffconvert.app;
 				SDKROOT = macosx;
 			};

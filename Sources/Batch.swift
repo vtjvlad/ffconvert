@@ -87,12 +87,45 @@ enum Batch {
         progress: @Sendable (FileStamp.Identity, String) async -> Void,
         analysis: @Sendable (AnalysisProgress) async -> Void = { _ in },
         preferredFormat: OutputFormat? = nil,
+        batchStarted: @Sendable (Int, Int, Int) async -> Void = { _, _, _ in },
         finished: @Sendable (BatchItem) async -> Void
     ) async throws -> [Export] {
         let folder = try prepareDestination(destination)
+        guard !images.isEmpty else { return [] }
+        let size = settings.batchSize > 0 ? min(settings.batchSize, images.count) : images.count
+        let count = (images.count - 1) / size + 1
+        let codecs = ImageCodecs()
+        var completed: [Export] = []
+        for (index, start) in stride(from: 0, to: images.count, by: size).enumerated() {
+            try Task.checkCancellation()
+            let group = Array(images[start..<min(start + size, images.count)])
+            await batchStarted(index + 1, count, group.count)
+            do {
+                let exports = try await runGroup(group, settings: settings, folder: folder, codecs: codecs,
+                                                 progress: progress, analysis: analysis,
+                                                 preferredFormat: preferredFormat, finished: finished)
+                completed.append(contentsOf: exports)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard count > 1 else { throw error }
+                for input in group {
+                    try Task.checkCancellation()
+                    await finished(BatchItem(input: input, outcome: .failure(ConversionError(error.localizedDescription))))
+                }
+            }
+        }
+        return completed
+    }
+
+    private static func runGroup(
+        _ images: [InputImage], settings: Settings, folder: URL, codecs: ImageCodecs,
+        progress: @Sendable (FileStamp.Identity, String) async -> Void,
+        analysis: @Sendable (AnalysisProgress) async -> Void, preferredFormat: OutputFormat?,
+        finished: @Sendable (BatchItem) async -> Void
+    ) async throws -> [Export] {
         let work = try makeWorkDirectory(in: folder)
         defer { try? FileManager.default.removeItem(at: work) }
-        let codecs = ImageCodecs()
         let common: CommonChoice?
         if settings.automatic && settings.commonFormat {
             common = try await chooseCommonFormat(images, settings: settings, work: work,

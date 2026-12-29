@@ -49,6 +49,9 @@ struct WorkspaceView: View {
                 inspector
                     .frame(minWidth: 330, idealWidth: 350, maxWidth: 390, maxHeight: .infinity)
             }
+            if model.showProgressDetails && model.job == .converting {
+                progressDetails
+            }
             footer
         }
         .padding(12)
@@ -56,8 +59,12 @@ struct WorkspaceView: View {
         .background {
             Color(nsColor: .windowBackgroundColor)
                 .overlay {
-                    LinearGradient(colors: [accent.opacity(0.20), .clear, Color.teal.opacity(0.12)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    RadialGradient(colors: [accent.opacity(0.25), .clear], center: .topLeading,
+                                   startRadius: 12, endRadius: 730)
+                }
+                .overlay {
+                    RadialGradient(colors: [Color.teal.opacity(0.20), .clear], center: .bottomTrailing,
+                                   startRadius: 10, endRadius: 600)
                 }
                 .ignoresSafeArea()
         }
@@ -87,11 +94,10 @@ struct WorkspaceView: View {
 
     private var header: some View {
         HStack(spacing: 13) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 25, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(accent.gradient, in: RoundedRectangle(cornerRadius: 13))
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 50, height: 50)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("FFConvert").font(.title2.weight(.semibold))
@@ -315,6 +321,16 @@ struct WorkspaceView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Файлы").font(.headline)
                     Toggle("Импортировать вложенные папки", isOn: $model.recursive)
+                    Picker("Размер группы", selection: $model.settings.batchSize) {
+                        Text("Вся очередь").tag(0)
+                        ForEach([10, 25, 50, 100, 250], id: \.self) { size in
+                            Text("\(size) файлов").tag(size)
+                        }
+                    }
+                    if model.settings.batchSize > 0 && model.settings.automatic && model.settings.commonFormat {
+                        Text("Общий формат выбирается отдельно для каждой группы.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("Выходная папка").font(.callout.weight(.medium))
                     HStack {
                         TextField("/путь/к/результатам", text: $model.destinationPath)
@@ -339,7 +355,7 @@ struct WorkspaceView: View {
                             .disabled(model.eligible.isEmpty)
                     }
                     if let estimate = model.estimate {
-                        if let format = estimate.commonFormat {
+                        if model.settings.batchSize == 0, let format = estimate.commonFormat {
                             Text("По пробам: \(format.rawValue)").font(.callout.weight(.semibold))
                         }
                         Text("Около \(byteText(estimate.expected))").font(.title3.bold()).monospacedDigit()
@@ -378,6 +394,15 @@ struct WorkspaceView: View {
                 Text("Сохранено \(model.exports.count) · \(byteText(model.bytesOut))").foregroundStyle(.secondary)
             }
             Spacer()
+            if model.job == .converting {
+                Button {
+                    withAnimation(.smooth(duration: 0.22)) { model.showProgressDetails.toggle() }
+                } label: {
+                    Label("Подробности", systemImage: model.showProgressDetails ? "chevron.down" : "chart.bar.xaxis")
+                }
+                .buttonStyle(.glass)
+                .accessibilityValue(model.showProgressDetails ? "Открыты" : "Закрыты")
+            }
             if busy && model.job != .cleanup {
                 Button("Отменить") { model.cancel() }
                     .buttonStyle(.glass)
@@ -400,6 +425,47 @@ struct WorkspaceView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    private var progressDetails: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Ход конвертации", systemImage: "waveform.path")
+                    .font(.headline)
+                Spacer()
+                if let startedAt = model.startedAt {
+                    Text(startedAt, style: .timer).monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityLabel("Время с начала конвертации")
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) { progressMetrics }
+                VStack(alignment: .leading, spacing: 5) { progressMetrics }
+            }
+            ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems)))
+                .accessibilityLabel("Общий прогресс очереди")
+            if let analysis = model.analysisProgress {
+                Text("Проверка \(analysis.format.rawValue) · формат \(analysis.formatNumber) из \(analysis.formatCount) · \(analysis.checked) из \(analysis.inputCount) файлов")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let file = model.currentFile {
+                Label(file, systemImage: "doc").font(.caption).lineLimit(1).truncationMode(.middle)
+            }
+            if let failure = model.lastFailure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 13)
+        .glassEffect(.regular.tint(accent.opacity(0.10)), in: RoundedRectangle(cornerRadius: 22))
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    @ViewBuilder
+    private var progressMetrics: some View {
+        Text("Группа \(model.batchNumber) из \(model.batchCount) · \(model.batchCompleted)/\(model.filesInBatch)")
+        Text("Очередь \(model.completedItems)/\(model.totalItems)")
+        Text("Сохранено \(model.exports.count) · \(byteText(model.bytesOut))")
+        Text("Ошибки \(model.completedItems - model.exports.count)")
     }
 
     @ViewBuilder

@@ -162,6 +162,7 @@ enum SmokeTest {
         model.images = images
         model.settings.automatic = false
         model.settings.format = .png
+        model.settings.batchSize = 3
         for estimating in [false, true] {
             model.destinationPath = base.appendingPathComponent(estimating ? "After estimate" : "Without estimate").path
             if estimating { model.estimateSize() }
@@ -174,6 +175,7 @@ enum SmokeTest {
             try require(model.batchFinished && model.exports.count == images.count,
                         "The queue did not export all files through the conversion action")
             try require(model.completedItems == model.totalItems, "The progress count did not reach the total")
+            try require(model.batchNumber == 3 && model.batchCompleted == 2, "Batch progress must include the final partial group")
         }
     }
 

@@ -20,8 +20,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: FFConvert
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
-        MARKETING_VERSION: "1.4"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "1.4.1"
+        CURRENT_PROJECT_VERSION: "6"
         ENABLE_HARDENED_RUNTIME: NO
     postBuildScripts:
       - name: Bundle image codecs

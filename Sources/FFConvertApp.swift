@@ -287,7 +287,7 @@ struct WorkspaceView: View {
                     .labelsHidden()
                     if model.settings.automatic {
                         Picker("Подбор формата", selection: $model.settings.commonFormat) {
-                            Text("Один формат на всю партию").tag(true)
+                            Text("Общий формат").tag(true)
                             Text("Для каждого снимка").tag(false)
                         }
                         Text(model.settings.commonFormat
@@ -480,7 +480,7 @@ struct WorkspaceView: View {
                 }
                 .padding(.vertical, 2)
             }
-            .frame(height: model.groupCount <= 3 ? 70 : 154)
+            .frame(height: model.groupCount <= 3 ? 80 : 168)
             if let failure = model.lastFailure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange).lineLimit(2)
@@ -539,7 +539,7 @@ struct WorkspaceView: View {
                 .frame(minWidth: 225, maxWidth: 320)
             } else {
                 ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems))) {
-                    Text(model.groupCount > 1 ? "Параллельная конвертация · \(model.groupCount) групп" : "Конвертация")
+                    Text(model.groupCount > 1 ? "Конвертация · группы: \(model.groupCount)" : "Конвертация")
                 } currentValueLabel: {
                     Text("\(model.completedItems) из \(model.totalItems) файлов").monospacedDigit()
                 }

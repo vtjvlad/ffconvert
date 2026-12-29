@@ -19,14 +19,14 @@ final class QueueModel: ObservableObject {
     @Published var showPaths = false
     @Published var isDropTarget = false
     @Published var confirmConversion = false
-    @Published var images: [InputImage] = []
+    @Published var images: [InputImage] = [] { didSet { updateQueueSummary() } }
     @Published var importIssues: [ImportIssue] = []
     @Published var cleanupIssues: [ImportIssue] = []
     @Published var settings = Settings()
     @Published var destinationPath = ""
     @Published var sourcePaths = ""
     @Published var recursive = false
-    @Published var formats: Set<SourceFormat> = []
+    @Published var formats: Set<SourceFormat> = [] { didSet { updateQueueSummary() } }
     @Published var sourceAction: SourceAction = .keep
     @Published var statuses: [FileStamp.Identity: String] = [:]
     @Published var exports: [FileStamp.Identity: Export] = [:]
@@ -34,7 +34,8 @@ final class QueueModel: ObservableObject {
     @Published var estimate: SizeEstimate?
     @Published var job: Job?
     @Published var announcedError: String?
-    @Published var batchPhase = ""
+    @Published var analysisProgress: AnalysisProgress?
+    @Published private(set) var conversionQueued = false
     @Published var completedItems = 0
     @Published var totalItems = 0
     @Published var cleanupItems: [CleanupItem] = []
@@ -43,14 +44,20 @@ final class QueueModel: ObservableObject {
     @Published var cleanupCount: Int?
     private var task: Task<Void, Never>?
 
-    var eligible: [InputImage] {
-        formats.isEmpty ? images : images.filter { formats.contains($0.format) }
+    private(set) var eligible: [InputImage] = []
+    private(set) var bytesIn: Int64 = 0
+    private(set) var bytesOut: Int64 = 0
+
+    var selectedImage: InputImage? { selection.flatMap { id in images.first { $0.id == id } } }
+
+    var canRequestConversion: Bool {
+        !eligible.isEmpty && !conversionQueued && (job == nil || job == .estimating)
     }
 
-    var selectedImage: InputImage? { images.first { $0.id == selection } }
-
-    var bytesIn: Int64 { eligible.reduce(0) { $0 + $1.stamp.size } }
-    var bytesOut: Int64 { exports.values.reduce(0) { $0 + $1.bytes } }
+    private func updateQueueSummary() {
+        eligible = formats.isEmpty ? images : images.filter { formats.contains($0.format) }
+        bytesIn = eligible.reduce(0) { $0 + $1.stamp.size }
+    }
 
     var destination: URL? {
         destinationPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Importer.path(destinationPath)
@@ -103,23 +110,25 @@ final class QueueModel: ObservableObject {
     }
 
     private func applyImport(_ result: ScanResult) {
-        var positions = Dictionary(uniqueKeysWithValues: images.enumerated().map { ($1.id, $0) })
+        var merged = images
+        var positions = Dictionary(uniqueKeysWithValues: merged.enumerated().map { ($1.id, $0) })
         for image in result.images {
             if let position = positions[image.id] {
-                if images[position].stamp != image.stamp {
-                    images[position] = image
+                if merged[position].stamp != image.stamp {
+                    merged[position] = image
                     statuses[image.id] = nil
                 } else {
-                    for reference in image.references where !images[position].references.contains(reference) {
-                        images[position].references.append(reference)
+                    for reference in image.references where !merged[position].references.contains(reference) {
+                        merged[position].references.append(reference)
                     }
-                    images[position].referenceStamps.merge(image.referenceStamps) { _, new in new }
+                    merged[position].referenceStamps.merge(image.referenceStamps) { _, new in new }
                 }
             } else {
-                positions[image.id] = images.count
-                images.append(image)
+                positions[image.id] = merged.count
+                merged.append(image)
             }
         }
+        images = merged
         importIssues.append(contentsOf: result.issues)
         finishJob()
     }
@@ -131,6 +140,7 @@ final class QueueModel: ObservableObject {
         cleanupIssues = []
         statuses = [:]
         exports = [:]
+        bytesOut = 0
         selection = nil
         cleanupItems = []
         cleanupCount = nil
@@ -169,13 +179,30 @@ final class QueueModel: ObservableObject {
         finishJob()
     }
 
+    func requestConversion() {
+        guard canRequestConversion else { return }
+        if destination == nil { browseDestination() }
+        guard destination != nil else { return }
+        if Batch.notices(for: settings, images: eligible).isEmpty {
+            convert()
+        } else {
+            confirmConversion = true
+        }
+    }
+
     func convert() {
+        if job == .estimating {
+            conversionQueued = true
+            task?.cancel()
+            return
+        }
         guard job == nil, let destination else { return }
         let inputs = eligible
         guard !inputs.isEmpty else { return }
         let configuration = settings
         job = .converting
-        batchPhase = configuration.automatic && configuration.commonFormat ? "Анализ партии" : ""
+        analysisProgress = nil
+        let preferredFormat = estimate?.commonFormat
         batchFinished = false
         cleanupCount = nil
         completedItems = 0
@@ -183,12 +210,15 @@ final class QueueModel: ObservableObject {
         cleanupItems = []
         cleanupIssues = []
         exports = [:]
+        bytesOut = 0
         statuses = Dictionary(uniqueKeysWithValues: inputs.map { ($0.id, "В очереди") })
         task = Task.detached { [weak self] in
             do {
                 let results = try await Batch.run(
                     inputs, settings: configuration, destination: destination,
                     progress: { [weak self] id, message in await self?.setStatus(id, message) },
+                    analysis: { [weak self] progress in await self?.setAnalysis(progress) },
+                    preferredFormat: preferredFormat,
                     finished: { [weak self] item in await self?.record(item) }
                 )
                 try Task.checkCancellation()
@@ -203,14 +233,17 @@ final class QueueModel: ObservableObject {
 
     private func setStatus(_ id: FileStamp.Identity, _ message: String) {
         statuses[id] = message
-        batchPhase = message.hasPrefix("Анализ · ") ? message : ""
+        if analysisProgress != nil { analysisProgress = nil }
     }
+
+    private func setAnalysis(_ progress: AnalysisProgress) { analysisProgress = progress }
 
     private func record(_ item: BatchItem) {
         completedItems += 1
         switch item.outcome {
         case .success(let result):
             exports[item.input.id] = result
+            bytesOut += result.bytes
             statuses[item.input.id] = "\(result.format) · \(byteText(result.bytes))"
         case .failure(let issue):
             statuses[item.input.id] = issue.localizedDescription
@@ -252,17 +285,25 @@ final class QueueModel: ObservableObject {
         finishJob()
     }
 
-    func cancel() { if job != .cleanup { task?.cancel() } }
+    func cancel() {
+        conversionQueued = false
+        if job != .cleanup { task?.cancel() }
+    }
 
     private func fail(_ message: String) {
         if job == .converting && exports.isEmpty { statuses = [:] }
-        announcedError = message
+        if !conversionQueued { announcedError = message }
         finishJob()
     }
 
     private func finishJob() {
         job = nil
         task = nil
+        analysisProgress = nil
+        if conversionQueued {
+            conversionQueued = false
+            convert()
+        }
     }
 }
 

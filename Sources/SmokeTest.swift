@@ -141,6 +141,7 @@ enum SmokeTest {
         }
         let eight = try importer.scan(eightURLs).images
         settings.allowJPEGXL = false
+        try await verifyConversionEntryPoints(eight, base: base)
         let commonForecast = try await Batch.estimate(eight, settings: settings)
         let common = try await successfulBatch(eight, settings, output)
         let actualFormats = Set(common.map(\.format))
@@ -153,6 +154,27 @@ enum SmokeTest {
         try Data([1, 2, 3]).write(to: original)
         let changed = Batch.cleanup(mutatedReference, action: .rename)
         try require(changed.count == 1 && fm.fileExists(atPath: original.path), "Cleanup should reject a changed source")
+    }
+
+    @MainActor
+    private static func verifyConversionEntryPoints(_ images: [InputImage], base: URL) async throws {
+        let model = QueueModel()
+        model.images = images
+        model.settings.automatic = false
+        model.settings.format = .png
+        for estimating in [false, true] {
+            model.destinationPath = base.appendingPathComponent(estimating ? "After estimate" : "Without estimate").path
+            if estimating { model.estimateSize() }
+            try require(model.canRequestConversion, "The conversion button must be usable without a finished estimate")
+            model.requestConversion()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while model.job != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try require(model.batchFinished && model.exports.count == images.count,
+                        "The queue did not export all files through the conversion action")
+            try require(model.completedItems == model.totalItems, "The progress count did not reach the total")
+        }
     }
 
     private static func successfulBatch(_ inputs: [InputImage], _ settings: Settings, _ output: URL) async throws -> [Export] {

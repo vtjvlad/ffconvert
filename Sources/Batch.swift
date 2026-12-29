@@ -33,8 +33,20 @@ struct CleanupItem: Identifiable, Sendable {
     let stamp: FileStamp
 }
 
+struct AnalysisProgress: Sendable {
+    let format: OutputFormat
+    let formatNumber: Int
+    let formatCount: Int
+    let checked: Int
+    let inputCount: Int
+
+    var fraction: Double {
+        (Double(formatNumber - 1) + Double(checked) / Double(max(1, inputCount))) / Double(max(1, formatCount))
+    }
+}
+
 enum Batch {
-    private struct Candidate {
+    private struct Candidate: Sendable {
         let url: URL
         let bytes: Int64
         let format: String
@@ -73,6 +85,8 @@ enum Batch {
     static func run(
         _ images: [InputImage], settings: Settings, destination: URL,
         progress: @Sendable (FileStamp.Identity, String) async -> Void,
+        analysis: @Sendable (AnalysisProgress) async -> Void = { _ in },
+        preferredFormat: OutputFormat? = nil,
         finished: @Sendable (BatchItem) async -> Void
     ) async throws -> [Export] {
         let folder = try prepareDestination(destination)
@@ -81,7 +95,8 @@ enum Batch {
         let codecs = ImageCodecs()
         let common: CommonChoice?
         if settings.automatic && settings.commonFormat {
-            common = try await chooseCommonFormat(images, settings: settings, work: work, codecs: codecs, progress: progress)
+            common = try await chooseCommonFormat(images, settings: settings, work: work,
+                                                  preferredFormat: preferredFormat, report: analysis)
         } else {
             common = nil
         }
@@ -154,6 +169,8 @@ enum Batch {
             return Candidate(url: copy, bytes: input.stamp.size, format: input.format.rawValue,
                              note: "HDR скопирован без перекодирования.", safeCleanup: false)
         }
+        let preparedPNG = work.appendingPathComponent("encode.png")
+        defer { try? FileManager.default.removeItem(at: preparedPNG) }
         let allowed = settings.automatic ? automaticRecipes(decoded, input: input, allowJPEGXL: settings.allowJPEGXL) : [manualRecipe(settings)]
         let recipes = only.map { format in allowed.filter { $0.format == format } } ?? allowed
         var best: Candidate?
@@ -249,45 +266,93 @@ enum Batch {
     }
 
     private static func chooseCommonFormat(
-        _ images: [InputImage], settings: Settings, work: URL, codecs: ImageCodecs,
-        weights: [FileStamp.Identity: Double] = [:],
-        progress: @Sendable (FileStamp.Identity, String) async -> Void = { _, _ in }
+        _ images: [InputImage], settings: Settings, work: URL,
+        weights: [FileStamp.Identity: Double] = [:], preferredFormat: OutputFormat? = nil,
+        report: @Sendable (AnalysisProgress) async -> Void = { _ in }
     ) async throws -> CommonChoice {
         guard !images.isEmpty else { throw ConversionError("Нет изображений для анализа.") }
-        // High-depth and transparent sources may only use a common format with a verified lossless path.
-        let formats: [OutputFormat] = [.png, .tiff, .jxl, .webp, .avif, .jpeg, .heic]
+        let hasHighDepth = images.contains { $0.depth > 8 }
+        let needsLossless = hasHighDepth || images.contains(where: \.hasAlpha)
+        let formats: [OutputFormat] = [.png, .tiff, .jxl, .webp, .avif, .jpeg, .heic].filter { format in
+            switch format {
+            case .jxl: settings.allowJPEGXL
+            case .webp: !hasHighDepth
+            case .avif, .jpeg, .heic: !needsLossless
+            default: true
+            }
+        }
+        let ordered = preferredFormat.flatMap { preferred in
+            formats.contains(preferred) ? [preferred] + formats.filter { $0 != preferred } : nil
+        } ?? formats
+        let pixelsPerWorker = ProcessInfo.processInfo.physicalMemory >= 16 * 1024 * 1024 * 1024 ? 32_000_000 : 12_000_000
+        let width = images.allSatisfy {
+            $0.width > 0 && $0.height > 0 && $0.width <= pixelsPerWorker / $0.height
+        } ? min(2, max(1, ProcessInfo.processInfo.activeProcessorCount / 4)) : 1
+        let workers = (0..<width).map { _ in ImageCodecs() }
         var winner: CommonChoice?
         var lastError: String?
-        for format in formats {
+        for (index, format) in ordered.enumerated() {
             try Task.checkCancellation()
-            if (format == .jxl && !settings.allowJPEGXL) ||
-                images.contains(where: { $0.depth > format.maximumDepth }) {
-                continue
-            }
             let stage = try makeWorkDirectory(in: work)
             var keepStage = false
             defer { if !keepStage { try? FileManager.default.removeItem(at: stage) } }
             var candidates: [Candidate] = []
             var cost = 0.0
-            for input in images {
+            var checked = 0
+            await report(AnalysisProgress(format: format, formatNumber: index + 1, formatCount: ordered.count,
+                                          checked: checked, inputCount: images.count))
+            for start in stride(from: 0, to: images.count, by: width) {
                 try Task.checkCancellation()
-                await progress(input.id, "Анализ · \(format.rawValue)")
-                do {
-                    let candidate = try autoreleasepool {
-                        try makeCandidate(input, settings: settings, work: stage, codecs: codecs, only: format)
+                let end = min(start + width, images.count)
+                let results = try await withThrowingTaskGroup(of: (Int, Result<Candidate, ConversionError>).self) { group in
+                    for position in start..<end {
+                        let input = images[position]
+                        let codecs = workers[position - start]
+                        group.addTask {
+                            let scratch = try makeWorkDirectory(in: stage)
+                            defer { try? FileManager.default.removeItem(at: scratch) }
+                            do {
+                                let candidate = try autoreleasepool {
+                                    try makeCandidate(input, settings: settings, work: scratch, codecs: codecs, only: format)
+                                }
+                                let saved = stage.appendingPathComponent(candidate.url.lastPathComponent)
+                                try FileManager.default.moveItem(at: candidate.url, to: saved)
+                                return (position, .success(Candidate(url: saved, bytes: candidate.bytes,
+                                                                    format: candidate.format, note: candidate.note,
+                                                                    safeCleanup: candidate.safeCleanup)))
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                return (position, .failure(ConversionError("\(input.url.lastPathComponent): \(error.localizedDescription)")))
+                            }
+                        }
                     }
-                    candidates.append(candidate)
-                    cost += Double(candidate.bytes) * (weights[input.id] ?? 1)
-                    if let winner, cost >= winner.cost { break }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    lastError = "\(input.url.lastPathComponent): \(error.localizedDescription)"
-                    break
+                    var entries: [(Int, Result<Candidate, ConversionError>)] = []
+                    for try await entry in group { entries.append(entry) }
+                    return entries.sorted { $0.0 < $1.0 }
                 }
+                var failed = false
+                for (position, result) in results {
+                    switch result {
+                    case .success(let candidate):
+                        candidates.append(candidate)
+                        cost += Double(candidate.bytes) * (weights[images[position].id] ?? 1)
+                    case .failure(let error):
+                        lastError = error.localizedDescription
+                        failed = true
+                    }
+                }
+                checked = end
+                await report(AnalysisProgress(format: format, formatNumber: index + 1, formatCount: ordered.count,
+                                              checked: checked, inputCount: images.count))
+                if failed || winner.map({ cost > $0.cost }) == true { break }
             }
-            guard candidates.count == images.count, winner.map({ cost < $0.cost }) ?? true else { continue }
-            if let winner { try FileManager.default.removeItem(at: winner.folder) }
+            guard candidates.count == images.count else { continue }
+            if let winner {
+                let winsTie = formats.firstIndex(of: format)! < formats.firstIndex(of: winner.format)!
+                guard cost < winner.cost || (cost == winner.cost && winsTie) else { continue }
+                try FileManager.default.removeItem(at: winner.folder)
+            }
             winner = CommonChoice(format: format, cost: cost, folder: stage, candidates: candidates)
             keepStage = true
         }
@@ -318,8 +383,7 @@ enum Batch {
                 let sampleBytes = group.picks.reduce(Int64(0)) { $0 + $1.stamp.size }
                 for sample in group.picks { weights[sample.id] = Double(inputBytes) / Double(max(1, sampleBytes)) }
             }
-            common = try await chooseCommonFormat(samples.flatMap(\.picks), settings: settings, work: folder,
-                                                   codecs: codecs, weights: weights)
+            common = try await chooseCommonFormat(samples.flatMap(\.picks), settings: settings, work: folder, weights: weights)
         } else {
             common = nil
         }

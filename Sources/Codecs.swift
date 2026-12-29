@@ -116,7 +116,7 @@ struct ToolRunner {
 
 final class ImageCodecs {
     let runner = ToolRunner()
-    let context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+    lazy var context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
     private let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
     private var nativeHEIC: Bool?
 
@@ -301,7 +301,14 @@ final class ImageCodecs {
         _ image: CGImage, metadata: CGImageMetadata?, recipe: Recipe, to target: URL, work: URL
     ) throws {
         let input = work.appendingPathComponent("encode.png")
-        try write(image, format: .png, to: input, metadata: metadata)
+        if !FileManager.default.fileExists(atPath: input.path) {
+            do {
+                try write(image, format: .png, to: input, metadata: metadata)
+            } catch {
+                try? FileManager.default.removeItem(at: input)
+                throw error
+            }
+        }
         let quality = String(recipe.quality)
         switch recipe.format {
         case .jpeg:

@@ -41,37 +41,47 @@ struct WorkspaceView: View {
     private let accent = Color(red: 0.24, green: 0.46, blue: 0.91)
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             header
-            Divider()
             HSplitView {
                 queue
                     .frame(minWidth: 495, idealWidth: 750, maxWidth: .infinity, maxHeight: .infinity)
                 inspector
                     .frame(minWidth: 330, idealWidth: 350, maxWidth: 390, maxHeight: .infinity)
             }
-            Divider()
             footer
         }
+        .padding(12)
         .tint(accent)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            Color(nsColor: .windowBackgroundColor)
+                .overlay {
+                    LinearGradient(colors: [accent.opacity(0.20), .clear, Color.teal.opacity(0.12)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+                .ignoresSafeArea()
+        }
         .onChange(of: model.settings) { model.invalidateEstimate() }
         .onChange(of: model.formats) { model.invalidateEstimate() }
         .sheet(isPresented: $model.showPaths) { pathsSheet }
         .sheet(item: $model.proposedAction) { action in cleanupSheet(action) }
-        .alert("Проверьте настройки качества", isPresented: $model.confirmConversion) {
-            Button("Отмена", role: .cancel) {}
-            Button("Конвертировать") { model.convert() }
-        } message: {
-            Text(Batch.notices(for: model.settings, images: model.eligible).joined(separator: "\n"))
-        }
-        .alert("FFConvert", isPresented: Binding(
-            get: { model.announcedError != nil },
-            set: { if !$0 { model.announcedError = nil } }
+        .alert(model.announcedError == nil ? "Проверьте настройки качества" : "FFConvert", isPresented: Binding(
+            get: { model.confirmConversion || model.announcedError != nil },
+            set: { presented in
+                if !presented {
+                    model.confirmConversion = false
+                    model.announcedError = nil
+                }
+            }
         )) {
-            Button("OK") { model.announcedError = nil }
+            if model.announcedError == nil {
+                Button("Отмена", role: .cancel) {}
+                Button("Конвертировать") { model.convert() }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
         } message: {
-            Text(model.announcedError ?? "")
+            Text(model.announcedError ?? Batch.notices(for: model.settings, images: model.eligible).joined(separator: "\n"))
         }
     }
 
@@ -88,14 +98,19 @@ struct WorkspaceView: View {
                 Text("Пакетная конвертация изображений").font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            Button { model.showPaths = true } label: { Label("Вставить пути", systemImage: "link") }
+            GlassEffectContainer(spacing: 7) {
+                HStack(spacing: 10) {
+                    Button { model.showPaths = true } label: { Label("Вставить пути", systemImage: "link") }
+                        .buttonStyle(.glass)
+                    Button { model.chooseInputs() } label: { Label("Добавить…", systemImage: "plus") }
+                        .buttonStyle(.glassProminent)
+                }
                 .disabled(busy)
-            Button { model.chooseInputs() } label: { Label("Добавить…", systemImage: "plus") }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy)
+            }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
     }
 
     private var queue: some View {
@@ -160,13 +175,16 @@ struct WorkspaceView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
             }
             if let image = model.selectedImage {
                 Divider()
                 details(image)
             }
         }
-        .background(model.isDropTarget ? accent.opacity(0.10) : Color(nsColor: .textBackgroundColor))
+        .background(model.isDropTarget ? accent.opacity(0.14) : Color(nsColor: .textBackgroundColor).opacity(0.72),
+                    in: RoundedRectangle(cornerRadius: 20))
+        .clipShape(RoundedRectangle(cornerRadius: 20))
         .dropDestination(for: URL.self) { urls, _ in
             guard !busy else { return false }
             let files = urls.filter(\.isFileURL)
@@ -302,6 +320,7 @@ struct WorkspaceView: View {
                         TextField("/путь/к/результатам", text: $model.destinationPath)
                             .textFieldStyle(.roundedBorder)
                         Button { model.browseDestination() } label: { Image(systemName: "folder") }
+                            .buttonStyle(.glass)
                             .help("Выбрать выходную папку в Finder")
                     }
                     Picker("После завершения", selection: $model.sourceAction) {
@@ -316,6 +335,7 @@ struct WorkspaceView: View {
                         Text("Выходной объём").font(.headline)
                         Spacer()
                         Button("Оценить") { model.estimateSize() }
+                            .buttonStyle(.glass)
                             .disabled(model.eligible.isEmpty)
                     }
                     if let estimate = model.estimate {
@@ -340,20 +360,13 @@ struct WorkspaceView: View {
             .padding(20)
             .disabled(busy)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private var footer: some View {
         HStack(spacing: 14) {
             if let job = model.job {
-                if job == .converting && model.totalItems > 0 && model.batchPhase.isEmpty {
-                    ProgressView(value: Double(model.completedItems), total: Double(model.totalItems))
-                        .frame(width: 140)
-                    Text("\(model.completedItems) из \(model.totalItems)").monospacedDigit()
-                } else {
-                    ProgressView().controlSize(.small)
-                }
-                Text(job == .converting && !model.batchPhase.isEmpty ? model.batchPhase : job.title).foregroundStyle(.secondary)
+                jobProgress(job)
             } else if let cleanup = model.cleanupCount {
                 Text("Обработано исходников или ссылок: \(cleanup)").foregroundStyle(.secondary)
             } else if model.batchFinished {
@@ -366,7 +379,9 @@ struct WorkspaceView: View {
             }
             Spacer()
             if busy && model.job != .cleanup {
-                Button("Отменить") { model.cancel() }.keyboardShortcut(.cancelAction)
+                Button("Отменить") { model.cancel() }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
             }
             if !busy && !model.cleanupItems.isEmpty {
                 Menu("Действия с исходниками") {
@@ -375,19 +390,41 @@ struct WorkspaceView: View {
                 }
                 .fixedSize()
             }
-            Button("Конвертировать") {
-                if Batch.notices(for: model.settings, images: model.eligible).isEmpty {
-                    model.convert()
-                } else {
-                    model.confirmConversion = true
-                }
+            Button { model.requestConversion() } label: {
+                Label("Конвертировать", systemImage: "arrow.trianglehead.clockwise")
             }
             .keyboardShortcut(.defaultAction)
-            .buttonStyle(.borderedProminent)
-            .disabled(busy || model.eligible.isEmpty || model.destination == nil)
+            .buttonStyle(.glassProminent)
+            .disabled(!model.canRequestConversion)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+    }
+
+    @ViewBuilder
+    private func jobProgress(_ job: QueueModel.Job) -> some View {
+        if job == .converting {
+            if let analysis = model.analysisProgress {
+                ProgressView(value: analysis.fraction) {
+                    Text("Анализ · \(analysis.format.rawValue) · формат \(analysis.formatNumber) из \(analysis.formatCount)")
+                } currentValueLabel: {
+                    Text("\(analysis.checked) из \(analysis.inputCount) файлов")
+                        .monospacedDigit()
+                }
+                .frame(minWidth: 225, maxWidth: 320)
+            } else {
+                ProgressView(value: Double(model.completedItems), total: Double(max(1, model.totalItems))) {
+                    Text(model.settings.automatic && model.settings.commonFormat ? "Сохранение" : "Конвертация")
+                } currentValueLabel: {
+                    Text("\(model.completedItems) из \(model.totalItems) файлов").monospacedDigit()
+                }
+                .frame(minWidth: 225, maxWidth: 320)
+            }
+        } else {
+            ProgressView().controlSize(.small)
+            Text(model.conversionQueued ? "Запуск конвертации" : job.title).foregroundStyle(.secondary)
+        }
     }
 
     private var pathsSheet: some View {
@@ -406,6 +443,7 @@ struct WorkspaceView: View {
                     model.showPaths = false
                     model.importPaths()
                 }
+                .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.sourcePaths.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
